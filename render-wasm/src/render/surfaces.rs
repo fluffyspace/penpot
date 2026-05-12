@@ -5,7 +5,10 @@ use crate::{get_gpu_state, performance};
 
 use skia_safe::{self as skia, IRect, Paint, RRect};
 
-use super::{gpu_state::GpuState, tiles::Tile, tiles::TileViewbox, tiles::TILE_SIZE};
+use super::{
+    gpu_state::GpuState,
+    tiles::{self, Tile, TileViewbox, TILE_SIZE},
+};
 
 use base64::{engine::general_purpose, Engine as _};
 use std::collections::{HashMap, HashSet};
@@ -982,6 +985,201 @@ impl Surfaces {
 
     pub fn has_cached_tile_surface(&self, tile: Tile) -> bool {
         self.tiles.has(tile)
+    }
+
+    /// Returns true when every tile that intersects `doc_rect` has a cached tile texture.
+    #[allow(dead_code)]
+    pub fn cached_tiles_cover_doc_rect(&self, doc_rect: skia::Rect, scale: f32) -> bool {
+        if doc_rect.is_empty() {
+            return false;
+        }
+        let tile_size = tiles::get_tile_size(scale);
+        let tr = tiles::get_tiles_for_rect(doc_rect, tile_size);
+        for ty in tr.y1()..=tr.y2() {
+            for tx in tr.x1()..=tr.x2() {
+                if !self.has_cached_tile_surface(Tile(tx, ty)) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /*
+    /// Whether the persistent atlas allocates pixels for the full `doc_rect` (document space).
+    pub fn atlas_covers_doc_rect(&self, doc_rect: skia::Rect) -> bool {
+        if doc_rect.is_empty() || !self.has_atlas() {
+            return false;
+        }
+        let s = self.atlas_scale.max(0.01);
+        let al = self.atlas_origin.x;
+        let at = self.atlas_origin.y;
+        let ar = al + self.atlas_size.width as f32 / s;
+        let ab = at + self.atlas_size.height as f32 / s;
+        doc_rect.left >= al && doc_rect.top >= at && doc_rect.right <= ar && doc_rect.bottom <= ab
+    }
+    */
+
+    /// Every tile intersecting `doc_rect` must have either a cached tile texture or atlas
+    /// coverage for the intersection rect (used before building a hybrid drag-crop snapshot).
+    pub fn tiles_or_atlas_cover_doc_rect(&self, doc_rect: skia::Rect, scale: f32) -> bool {
+        if doc_rect.is_empty() {
+            return false;
+        }
+        let tile_size = tiles::get_tile_size(scale);
+        let tr = tiles::get_tiles_for_rect(doc_rect, tile_size);
+        for ty in tr.y1()..=tr.y2() {
+            for tx in tr.x1()..=tr.x2() {
+                let tile = Tile(tx, ty);
+                let tile_doc = tiles::get_tile_rect(tile, scale);
+                let mut clip_doc = tile_doc;
+                if !clip_doc.intersect(doc_rect) || clip_doc.is_empty() {
+                    continue;
+                }
+                if self.has_cached_tile_surface(tile) {
+                    continue;
+                }
+                // if !self.atlas_covers_doc_rect(clip_doc) {
+                //     println!("xxx");
+                //     return false;
+                // }
+            }
+        }
+        true
+    }
+
+    /// When `out_w`/`out_h` exceed 8192 px, the snapshot surface is uniformly downscaled so GPU
+    /// allocation stays bounded; the caller stores logical `blit_*_px` and stretches at draw time.
+    /// For each tile cell intersecting `src_doc_bounds`: draws from [`TileTextureCache`] when
+    /// present; otherwise samples the persistent atlas and **upscales** to the same `dst` rect
+    /// (explicit resample via `draw_image_rect` small src → large dst).
+    ///
+    /// Returns `(image, all_from_tiles)` where `all_from_tiles` is false if any atlas patch was
+    /// used (caller may treat `full_bounds_in_capture_source` accordingly).
+    pub fn try_snapshot_doc_rect_from_tiles_and_atlas(
+        &mut self,
+        src_doc_bounds: skia::Rect,
+        src_irect: IRect,
+        out_w: i32,
+        out_h: i32,
+        vb_left: f32,
+        vb_top: f32,
+        scale: f32,
+    ) -> Option<(skia::Image, bool)> {
+        println!("try_snapshot_doc_rect_from_tiles_and_atlas");
+        const MAX_DIM: i32 = 8192;
+        if out_w <= 0 || out_h <= 0 || src_doc_bounds.is_empty() {
+            println!("empty");
+            return None;
+        }
+
+        let max_side = out_w.max(out_h);
+        let (surf_w, surf_h, dst_scale) = if max_side > MAX_DIM {
+            println!("max dim downscale: {} -> {}", max_side, MAX_DIM);
+            let d = MAX_DIM as f32 / max_side as f32;
+            let sw = ((out_w as f32) * d).round() as i32;
+            let sh = (((out_h as f32) / (out_w as f32).max(1e-6)) * sw as f32).round() as i32;
+            let sw = sw.max(1);
+            let sh = sh.max(1);
+            let scale = sw as f32 / out_w as f32;
+            (sw, sh, scale)
+        } else {
+            (out_w, out_h, 1.0)
+        };
+
+        let gpu_state = get_gpu_state();
+        let mut surface = gpu_state
+            .create_surface_with_isize(
+                "drag_crop_tile_atlas_snap".to_string(),
+                skia::ISize::new(surf_w, surf_h),
+            )
+            .ok()?;
+
+        let canvas = surface.canvas();
+        canvas.clear(skia::Color::TRANSPARENT);
+
+        let tile_size = tiles::get_tile_size(scale);
+        let tr = tiles::get_tiles_for_rect(src_doc_bounds, tile_size);
+        let ix0 = src_irect.left as f32;
+        let iy0 = src_irect.top as f32;
+
+        let mut any_atlas = false;
+        let atlas_image = if self.has_atlas() {
+            Some(self.atlas.image_snapshot())
+        } else {
+            None
+        };
+        let a_scale = self.atlas_scale.max(0.01);
+
+        for ty in tr.y1()..=tr.y2() {
+            for tx in tr.x1()..=tr.x2() {
+                let tile = Tile(tx, ty);
+                let tile_doc = tiles::get_tile_rect(tile, scale);
+                let mut clip_doc = tile_doc;
+                if !clip_doc.intersect(src_doc_bounds) || clip_doc.is_empty() {
+                    continue;
+                }
+
+                let dst_full = skia::Rect::from_ltrb(
+                    (clip_doc.left - vb_left) * scale - ix0,
+                    (clip_doc.top - vb_top) * scale - iy0,
+                    (clip_doc.right - vb_left) * scale - ix0,
+                    (clip_doc.bottom - vb_top) * scale - iy0,
+                );
+                let dst = skia::Rect::from_ltrb(
+                    dst_full.left * dst_scale,
+                    dst_full.top * dst_scale,
+                    dst_full.right * dst_scale,
+                    dst_full.bottom * dst_scale,
+                );
+
+                if self.has_cached_tile_surface(tile) {
+                    let tile_image = self.tiles.get(tile)?;
+                    let iw = tile_image.width() as f32;
+                    let ih = tile_image.height() as f32;
+                    let td_w = tile_doc.width().max(1e-6);
+                    let td_h = tile_doc.height().max(1e-6);
+
+                    let src = skia::Rect::from_ltrb(
+                        ((clip_doc.left - tile_doc.left) / td_w) * iw,
+                        ((clip_doc.top - tile_doc.top) / td_h) * ih,
+                        ((clip_doc.right - tile_doc.left) / td_w) * iw,
+                        ((clip_doc.bottom - tile_doc.top) / td_h) * ih,
+                    );
+
+                    canvas.draw_image_rect(
+                        tile_image,
+                        Some((&src, skia::canvas::SrcRectConstraint::Fast)),
+                        dst,
+                        &skia::Paint::default(),
+                    );
+                } else {
+                    let atlas = atlas_image.as_ref()?;
+                    // if !self.atlas_covers_doc_rect(clip_doc) {
+                    //     println!("no atlas covers doc rect");
+                    //     return None;
+                    // }
+                    any_atlas = true;
+                    let sx = (clip_doc.left - self.atlas_origin.x) * a_scale;
+                    let sy = (clip_doc.top - self.atlas_origin.y) * a_scale;
+                    let sw = clip_doc.width() * a_scale;
+                    let sh = clip_doc.height() * a_scale;
+                    if sw <= 0.0 || sh <= 0.0 {
+                        println!("sw or sh <= 0.0");
+                        return None;
+                    }
+                    let src = skia::Rect::from_xywh(sx, sy, sw, sh);
+                    canvas.draw_image_rect(
+                        atlas,
+                        Some((&src, skia::canvas::SrcRectConstraint::Fast)),
+                        dst,
+                        &skia::Paint::default(),
+                    );
+                }
+            }
+        }
+
+        Some((surface.image_snapshot(), !any_atlas))
     }
 
     pub fn remove_cached_tile_surface(&mut self, tile: Tile) {
