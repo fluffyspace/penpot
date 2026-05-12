@@ -333,13 +333,38 @@ pub fn calculate_normalized_line_height(
     normalized_line_height
 }
 
-#[derive(Debug, PartialEq, Clone)]
+#[derive(Debug, Clone)]
 pub struct TextContent {
     pub paragraphs: Vec<Paragraph>,
     pub bounds: Rect,
     pub grow_type: GrowType,
     pub size: TextContentSize,
     pub layout: TextContentLayout,
+    // Skia text layout is the dominant per-keystroke cost. These three
+    // fields gate `update_layout` so identical (content, width)
+    // invocations short-circuit:
+    //
+    // - `content_version` bumps on every paragraph/grow-type mutation
+    //   (`add_paragraph`, `paragraphs_mut`, `set_grow_type`).
+    // - `layout_version`/`layout_width` record what was used to build the
+    //   current `layout`.
+    //
+    // Excluded from `PartialEq` below — two TextContents with identical
+    // user-facing state must compare equal even when reached via
+    // different code paths.
+    content_version: u64,
+    layout_version: u64,
+    layout_width: Option<f32>,
+}
+
+impl PartialEq for TextContent {
+    fn eq(&self, other: &Self) -> bool {
+        self.paragraphs == other.paragraphs
+            && self.bounds == other.bounds
+            && self.grow_type == other.grow_type
+            && self.size == other.size
+            && self.layout == other.layout
+    }
 }
 
 impl TextContent {
@@ -350,6 +375,9 @@ impl TextContent {
             grow_type,
             size: TextContentSize::default(),
             layout: TextContentLayout::new(),
+            content_version: 0,
+            layout_version: 0,
+            layout_width: None,
         }
     }
 
@@ -362,6 +390,9 @@ impl TextContent {
             grow_type,
             size: TextContentSize::new_with_size(bounds.width(), bounds.height()),
             layout: TextContentLayout::new(),
+            content_version: 0,
+            layout_version: 0,
+            layout_width: None,
         }
     }
 
@@ -385,6 +416,7 @@ impl TextContent {
 
     pub fn add_paragraph(&mut self, paragraph: Paragraph) {
         self.paragraphs.push(paragraph);
+        self.content_version = self.content_version.wrapping_add(1);
     }
 
     pub fn paragraphs(&self) -> &[Paragraph] {
@@ -392,6 +424,9 @@ impl TextContent {
     }
 
     pub fn paragraphs_mut(&mut self) -> &mut Vec<Paragraph> {
+        // Assume mutation. A spurious bump only forces an extra layout;
+        // a missing bump would leave the cache stale.
+        self.content_version = self.content_version.wrapping_add(1);
         &mut self.paragraphs
     }
 
@@ -408,7 +443,10 @@ impl TextContent {
     }
 
     pub fn set_grow_type(&mut self, grow_type: GrowType) {
-        self.grow_type = grow_type;
+        if self.grow_type != grow_type {
+            self.grow_type = grow_type;
+            self.content_version = self.content_version.wrapping_add(1);
+        }
     }
 
     /// Compute a tight text rect from laid-out Skia paragraphs using glyph
@@ -893,6 +931,20 @@ impl TextContent {
     pub fn update_layout(&mut self, selrect: Rect) -> TextContentSize {
         self.size.set_size(selrect.width(), selrect.height());
 
+        // Fast path: skip Skia text layout when the laid-out paragraphs
+        // are still current for this (content, width). `needs_update()`
+        // filters out cases where the layout was reset (e.g. cloned via
+        // `TextContentLayout::clone`, which empties paragraphs/builders).
+        // In those cases we must rebuild.
+        if !self.layout.needs_update()
+            && self.layout_version == self.content_version
+            && self
+                .layout_width
+                .is_some_and(|w| (w - selrect.width()).abs() < f32::EPSILON)
+        {
+            return self.size;
+        }
+
         match self.grow_type() {
             GrowType::AutoHeight => {
                 let result = self.text_layout_auto_height();
@@ -914,6 +966,9 @@ impl TextContent {
             self.size.height = placeholder_height;
             self.size.max_width = placeholder_width;
         }
+
+        self.layout_version = self.content_version;
+        self.layout_width = Some(selrect.width());
 
         self.size
     }
@@ -1048,6 +1103,9 @@ impl Default for TextContent {
             grow_type: GrowType::Fixed,
             size: TextContentSize::default(),
             layout: TextContentLayout::new(),
+            content_version: 0,
+            layout_version: 0,
+            layout_width: None,
         }
     }
 }

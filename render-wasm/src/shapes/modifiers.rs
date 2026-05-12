@@ -190,7 +190,11 @@ fn propagate_transform(
     if !is_close_to(shape_bounds_before.width(), shape_bounds_after.width())
         || !is_close_to(shape_bounds_before.height(), shape_bounds_after.height())
     {
-        if let Type::Text(text_content) = &mut shape.shape_type.clone() {
+        if let Type::Text(text_content) = &shape.shape_type {
+            let width_changed =
+                !is_close_to(shape_bounds_before.width(), shape_bounds_after.width());
+            let height_changed =
+                !is_close_to(shape_bounds_before.height(), shape_bounds_after.height());
             let resized_selrect = math::Rect::from_xywh(
                 shape.selrect.left(),
                 shape.selrect.top(),
@@ -199,52 +203,65 @@ fn propagate_transform(
             );
             match text_content.grow_type() {
                 GrowType::AutoHeight => {
-                    // For auto-height, always update layout when width changes
-                    // because the new width affects how text wraps
-                    let width_changed =
-                        !is_close_to(shape_bounds_before.width(), shape_bounds_after.width());
+                    // Intrinsic height depends on (content, width).
+                    // - Width unchanged: live `text_content.size.height` is
+                    //   already current — the last `update_layout` ran at
+                    //   this width (e.g. from `get_text_dimensions` in CLJS).
+                    //   Skip the clone-and-relayout entirely.
+                    // - Width changed: must re-measure at the new width.
+                    //   Clone is unavoidable here because the live shape
+                    //   must not be mutated during propagation.
                     let height_before = text_content.size.height;
-                    if width_changed || text_content.needs_update_layout() {
-                        text_content.update_layout(resized_selrect);
+                    let new_height = if width_changed {
+                        let mut clone = text_content.clone();
+                        clone.update_layout(resized_selrect);
+                        clone.size.height
+                    } else {
+                        height_before
+                    };
 
-                        if !is_close_to(height_before, text_content.size.height) {
-                            entries.push_back(Modifier::reflow(shape.id, false));
+                    // Force ancestor flex layouts to re-reflow only when
+                    // the laid-out height actually changed. Without this,
+                    // the cloned `needs_update_layout()` path fired on
+                    // every call (Skia paragraphs reset on Clone), which
+                    // defeated the outer loop's termination guard.
+                    if !is_close_to(height_before, new_height) {
+                        entries.push_back(Modifier::reflow(shape.id, false));
 
-                            if let Some(parent_id) = shape.parent_id {
-                                for pid in
-                                    shapes::all_with_ancestors(&[parent_id], shapes, false).iter()
-                                {
-                                    reflown.remove(pid);
-                                }
+                        if let Some(parent_id) = shape.parent_id {
+                            for pid in
+                                shapes::all_with_ancestors(&[parent_id], shapes, false).iter()
+                            {
+                                reflown.remove(pid);
                             }
                         }
                     }
 
-                    let height = text_content.size.height;
                     let resize_transform = math::resize_matrix(
                         &shape_bounds_after,
                         &shape_bounds_after,
                         shape_bounds_after.width(),
-                        height,
+                        new_height,
                     );
                     shape_bounds_after = shape_bounds_after.transform(&resize_transform);
                     transform.post_concat(&resize_transform);
                 }
                 GrowType::AutoWidth => {
-                    // For auto-width, always update layout when height changes
-                    // because the new height affects how text flows
-                    let height_changed =
-                        !is_close_to(shape_bounds_before.height(), shape_bounds_after.height());
-                    if height_changed || text_content.needs_update_layout() {
-                        text_content.update_layout(resized_selrect);
-                    }
-                    let width = text_content.width();
-                    let height = text_content.size.height;
+                    // Intrinsic width/height depend on (content, height).
+                    // Same reasoning as auto-height: only clone when the
+                    // change actually requires re-measurement.
+                    let (new_width, new_height) = if height_changed {
+                        let mut clone = text_content.clone();
+                        clone.update_layout(resized_selrect);
+                        (clone.width(), clone.size.height)
+                    } else {
+                        (text_content.width(), text_content.size.height)
+                    };
                     let resize_transform = math::resize_matrix(
                         &shape_bounds_after,
                         &shape_bounds_after,
-                        width,
-                        height,
+                        new_width,
+                        new_height,
                     );
                     shape_bounds_after = shape_bounds_after.transform(&resize_transform);
                     transform.post_concat(&resize_transform);
