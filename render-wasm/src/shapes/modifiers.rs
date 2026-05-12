@@ -203,18 +203,23 @@ fn propagate_transform(
                     // because the new width affects how text wraps
                     let width_changed =
                         !is_close_to(shape_bounds_before.width(), shape_bounds_after.width());
+                    let height_before = text_content.size.height;
                     if width_changed || text_content.needs_update_layout() {
                         text_content.update_layout(resized_selrect);
-                        entries.push_back(Modifier::reflow(shape.id, false));
 
-                        if let Some(parent_id) = shape.parent_id {
-                            for pid in
-                                shapes::all_with_ancestors(&[parent_id], shapes, false).iter()
-                            {
-                                reflown.remove(pid);
+                        if !is_close_to(height_before, text_content.size.height) {
+                            entries.push_back(Modifier::reflow(shape.id, false));
+
+                            if let Some(parent_id) = shape.parent_id {
+                                for pid in
+                                    shapes::all_with_ancestors(&[parent_id], shapes, false).iter()
+                                {
+                                    reflown.remove(pid);
+                                }
                             }
                         }
                     }
+
                     let height = text_content.size.height;
                     let resize_transform = math::resize_matrix(
                         &shape_bounds_after,
