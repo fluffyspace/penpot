@@ -389,10 +389,6 @@ pub(crate) struct RenderState {
 pub struct InteractiveDragCrop {
     pub src_doc_bounds: Rect,
     pub src_selrect: Rect,
-    /// True when the snapshot is safe to reuse for a **pure translation** drag of this node:
-    /// either the crop came from the viewport backbuffer with bounds fully inside the viewbox,
-    /// or it was rebuilt **only** from cached tile textures (no atlas gap-fill / upscale).
-    pub full_bounds_in_capture_source: bool,
     /// Viewbox origin (doc-space) at capture time.
     pub capture_vb_left: f32,
     pub capture_vb_top: f32,
@@ -451,15 +447,12 @@ impl RenderState {
         moved_bounds: Option<Rect>,
     ) -> bool {
         if !self.backbuffer_crop_cache.contains_key(&node_id) {
-            println!("no crop cache for node: {}", node_id);
             return false;
         }
         let Some(raw) = tree.get_raw(&node_id) else {
-            println!("no raw for node: {}", node_id);
             return false;
         };
         if raw.parent_id != Some(Uuid::nil()) {
-            println!("parent is not nil for node: {}", node_id);
             return false;
         }
 
@@ -468,25 +461,18 @@ impl RenderState {
         // cached pixels won't match the live result (and may require resampling), so render live.
         if moved_ids.contains(&node_id) {
             let Some(m) = tree.get_modifier(&node_id) else {
-                println!("no modifier for node: {}", node_id);
                 return false;
             };
             // Only allow using the cached pixels for pure translations.
             // For non-translation transforms (scale/rotate/skew), cached pixels won't match.
             // If the transform is the identity means a reflow, we need to redraw as well.
             if math::identitish(m) || !math::is_move_only_matrix(m) {
-                println!("not move only matrix for node: {}", node_id);
                 return false;
             }
 
-            let Some(crop) = self.backbuffer_crop_cache.get(&node_id) else {
-                println!("no crop for node: {}", node_id);
+            if !self.backbuffer_crop_cache.contains_key(&node_id) {
                 return false;
-            };
-            // if !crop.full_bounds_in_capture_source {
-            //     println!("not full bounds in capture source for node: {}", node_id);
-            //     return false;
-            // }
+            }
 
             // Additionally require this node to be safe to serve from a rectangular GPU
             // crop (backbuffer or atlas snapshot) while moving; otherwise it must be rendered live (e.g. text, overflow frames).
@@ -506,7 +492,6 @@ impl RenderState {
                 .is_some_and(|crop| moved.intersects(crop.src_doc_bounds));
 
             if intersects {
-                println!("intersects for node: {}", node_id);
                 return false;
             }
         }
@@ -1753,13 +1738,8 @@ impl RenderState {
             let blit_w_px = src_irect.width();
             let blit_h_px = src_irect.height();
 
-            let (image, full_bounds_in_capture_source) = if let Some(img) = backbuffer_snap {
-                let full = doc_bounds.left >= viewport.left
-                    && doc_bounds.top >= viewport.top
-                    && doc_bounds.right <= viewport.right
-                    && doc_bounds.bottom <= viewport.bottom;
-                let pixel_perfect = img.width() == blit_w_px && img.height() == blit_h_px;
-                (img, full && pixel_perfect)
+            let image = if let Some(img) = backbuffer_snap {
+                img
             } else {
                 if !self
                     .surfaces
@@ -1767,33 +1747,25 @@ impl RenderState {
                 {
                     continue;
                 }
-                let Some((img, all_from_tiles)) =
-                    self.surfaces.try_snapshot_doc_rect_from_tiles_and_atlas(
-                        src_doc_bounds,
-                        src_irect,
-                        blit_w_px,
-                        blit_h_px,
-                        vb_left,
-                        vb_top,
-                        scale,
-                    )
-                else {
+                let Some(img) = self.surfaces.try_snapshot_doc_rect_from_tiles_and_atlas(
+                    src_doc_bounds,
+                    src_irect,
+                    blit_w_px,
+                    blit_h_px,
+                    vb_left,
+                    vb_top,
+                    scale,
+                ) else {
                     continue;
                 };
-                let pixel_perfect = img.width() == blit_w_px && img.height() == blit_h_px;
-                (img, all_from_tiles && pixel_perfect)
+                img
             };
 
-            println!(
-                "full_bounds_in_capture_source, inserting: {} ({})",
-                id, full_bounds_in_capture_source
-            );
             self.backbuffer_crop_cache.insert(
                 id,
                 InteractiveDragCrop {
                     src_doc_bounds,
                     src_selrect: selrect,
-                    full_bounds_in_capture_source,
                     capture_vb_left: vb_left,
                     capture_vb_top: vb_top,
                     capture_src_left: src_irect.left,
@@ -3079,7 +3051,7 @@ impl RenderState {
                     &tree.modifier_ids(),
                     moved_bounds,
                 );
-                println!("use_cached: {} {} ", use_cached, node_id);
+
                 if use_cached {
                     if let Some(crop) = self.backbuffer_crop_cache.get(&node_id) {
                         let crop_image = &crop.image;
@@ -3135,7 +3107,6 @@ impl RenderState {
 
                         canvas.restore();
 
-                        // if self.options.is_debug_visible() {
                         let device =
                             skia::Rect::from_xywh(0.0, 0.0, tile_cw as f32, tile_ch as f32);
                         let rect = skia::Rect::from_xywh(
@@ -3144,7 +3115,7 @@ impl RenderState {
                             crop.blit_w_px as f32,
                             crop.blit_h_px as f32,
                         );
-                        println!("rect: {:?}", rect);
+
                         canvas.save();
                         canvas.reset_matrix();
                         canvas.clip_rect(device, skia::ClipOp::Intersect, true);
@@ -3155,9 +3126,6 @@ impl RenderState {
                         paint.set_anti_alias(true);
                         canvas.draw_rect(rect, &paint);
                         canvas.restore();
-                        // }
-                    } else {
-                        println!("no crop");
                     }
                     continue;
                 }
@@ -3882,7 +3850,6 @@ impl RenderState {
 
     pub fn prepare_context_loss_cleanup(&mut self) {
         // Drop cached GPU-backed snapshots before dropping the render state.
-        println!("prepare_context_loss_cleanup, clearing crop cache");
         self.backbuffer_crop_cache.clear();
         self.surfaces.invalidate_tile_cache();
         // Mark context as abandoned so resource destructors avoid issuing

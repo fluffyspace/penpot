@@ -1054,8 +1054,6 @@ impl Surfaces {
     /// present; otherwise samples the persistent atlas and **upscales** to the same `dst` rect
     /// (explicit resample via `draw_image_rect` small src → large dst).
     ///
-    /// Returns `(image, all_from_tiles)` where `all_from_tiles` is false if any atlas patch was
-    /// used (caller may treat `full_bounds_in_capture_source` accordingly).
     pub fn try_snapshot_doc_rect_from_tiles_and_atlas(
         &mut self,
         src_doc_bounds: skia::Rect,
@@ -1065,7 +1063,7 @@ impl Surfaces {
         vb_left: f32,
         vb_top: f32,
         scale: f32,
-    ) -> Option<(skia::Image, bool)> {
+    ) -> Option<skia::Image> {
         println!("try_snapshot_doc_rect_from_tiles_and_atlas");
         const MAX_DIM: i32 = 8192;
         if out_w <= 0 || out_h <= 0 || src_doc_bounds.is_empty() {
@@ -1103,7 +1101,6 @@ impl Surfaces {
         let ix0 = src_irect.left as f32;
         let iy0 = src_irect.top as f32;
 
-        let mut any_atlas = false;
         let atlas_image = if self.has_atlas() {
             Some(self.atlas.image_snapshot())
         } else {
@@ -1159,7 +1156,6 @@ impl Surfaces {
                     //     println!("no atlas covers doc rect");
                     //     return None;
                     // }
-                    any_atlas = true;
                     let sx = (clip_doc.left - self.atlas_origin.x) * a_scale;
                     let sy = (clip_doc.top - self.atlas_origin.y) * a_scale;
                     let sw = clip_doc.width() * a_scale;
@@ -1179,7 +1175,7 @@ impl Surfaces {
             }
         }
 
-        Some((surface.image_snapshot(), !any_atlas))
+        Some(surface.image_snapshot())
     }
 
     pub fn remove_cached_tile_surface(&mut self, tile: Tile) {
