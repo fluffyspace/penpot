@@ -1011,11 +1011,10 @@ impl Surfaces {
         true
     }
 
-    /// When `out_w`/`out_h` exceed 8192 px, the snapshot surface is uniformly downscaled so GPU
-    /// allocation stays bounded; the caller stores logical `blit_*_px` and stretches at draw time.
+    /// Builds a 1:1 workspace-pixel snapshot for `src_doc_bounds` / `src_irect`.
+    /// The caller must keep `out_w`/`out_h` within GPU limits (e.g. drag-crop window ≤8192/side).
     /// For each tile cell intersecting `src_doc_bounds`: draws from [`TileTextureCache`] when
-    /// present; otherwise samples the persistent atlas and **upscales** to the same `dst` rect
-    /// (explicit resample via `draw_image_rect` small src → large dst).
+    /// present; otherwise samples the persistent atlas into the same `dst` rect.
     ///
     pub fn try_snapshot_doc_rect_from_tiles_and_atlas(
         &mut self,
@@ -1027,29 +1026,15 @@ impl Surfaces {
         vb_top: f32,
         scale: f32,
     ) -> Option<skia::Image> {
-        const MAX_DIM: i32 = 8192;
         if out_w <= 0 || out_h <= 0 || src_doc_bounds.is_empty() {
             return None;
         }
-
-        let max_side = out_w.max(out_h);
-        let (surf_w, surf_h, dst_scale) = if max_side > MAX_DIM {
-            let d = MAX_DIM as f32 / max_side as f32;
-            let sw = ((out_w as f32) * d).round() as i32;
-            let sh = (((out_h as f32) / (out_w as f32).max(1e-6)) * sw as f32).round() as i32;
-            let sw = sw.max(1);
-            let sh = sh.max(1);
-            let scale = sw as f32 / out_w as f32;
-            (sw, sh, scale)
-        } else {
-            (out_w, out_h, 1.0)
-        };
 
         let gpu_state = get_gpu_state();
         let mut surface = gpu_state
             .create_surface_with_isize(
                 "drag_crop_tile_atlas_snap".to_string(),
-                skia::ISize::new(surf_w, surf_h),
+                skia::ISize::new(out_w, out_h),
             )
             .ok()?;
 
@@ -1077,17 +1062,11 @@ impl Surfaces {
                     continue;
                 }
 
-                let dst_full = skia::Rect::from_ltrb(
+                let dst = skia::Rect::from_ltrb(
                     (clip_doc.left - vb_left) * scale - ix0,
                     (clip_doc.top - vb_top) * scale - iy0,
                     (clip_doc.right - vb_left) * scale - ix0,
                     (clip_doc.bottom - vb_top) * scale - iy0,
-                );
-                let dst = skia::Rect::from_ltrb(
-                    dst_full.left * dst_scale,
-                    dst_full.top * dst_scale,
-                    dst_full.right * dst_scale,
-                    dst_full.bottom * dst_scale,
                 );
 
                 if self.has_cached_tile_surface(tile) {

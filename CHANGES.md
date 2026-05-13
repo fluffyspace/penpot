@@ -59,6 +59,7 @@
 - Add new numeric inputs for token management on the right sidebar [Taiga #12109](https://tree.taiga.io/project/penpot/us/12109?milestone=513226)
 - Restore deleted team files in bulk instead of per file (by @Dexterity104) [Github #9248](https://github.com/penpot/penpot/pull/9248)
 - Preserve Inkscape labels when pasting SVGs (by @jeffrey701) [Github #9252](https://github.com/penpot/penpot/pull/9252)
+- Interactive drag-crop GPU snapshots: prefer a viewport-centered crop window (≤8192 px per side, 1:1 pixels) instead of uniform downscaling plus stretch when rebuilding from tiles/atlas (render-wasm).
 
 ### :bug: Bugs fixed
 

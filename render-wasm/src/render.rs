@@ -396,10 +396,52 @@ pub struct InteractiveDragCrop {
     pub capture_src_left: i32,
     pub capture_src_top: i32,
     pub image: skia::Image,
-    /// Workspace pixel size this crop should cover when blitted (`draw_image_rect` destination).
-    /// May differ from [`Self::image`] dimensions when the snapshot was downscaled (GPU cap).
+    /// Workspace pixel size this crop covers when blitted (`draw_image_rect` destination).
+    /// Matches [`Self::image`] dimensions (viewport-centered window, ≤8192 per side; no minification).
     pub blit_w_px: i32,
     pub blit_h_px: i32,
+}
+
+/// Max side length for drag-crop snapshots from tiles/atlas (GPU budget).
+const DRAG_CROP_MAX_SNAPSHOT_PX: i32 = 8192;
+
+/// Chooses a ≤[`DRAG_CROP_MAX_SNAPSHOT_PX`] window inside the full workspace-pixel crop
+/// `[0, out_w) × [0, out_h)` **without scaling**: centered on the projection of
+/// `viewport_doc ∩ src_doc_bounds`, or on the full crop if that intersection is empty.
+fn drag_crop_snapshot_window_px(
+    out_w: i32,
+    out_h: i32,
+    viewport_doc: Rect,
+    vb_left: f32,
+    vb_top: f32,
+    scale: f32,
+    src_left_px: i32,
+    src_top_px: i32,
+    src_doc_bounds: Rect,
+) -> (i32, i32, i32, i32) {
+    if out_w <= DRAG_CROP_MAX_SNAPSHOT_PX && out_h <= DRAG_CROP_MAX_SNAPSHOT_PX {
+        return (0, 0, out_w, out_h);
+    }
+    let win_w = out_w.min(DRAG_CROP_MAX_SNAPSHOT_PX);
+    let win_h = out_h.min(DRAG_CROP_MAX_SNAPSHOT_PX);
+
+    let mut vis = viewport_doc;
+    let has_vis = vis.intersect(src_doc_bounds);
+    let (cx, cy) = if !has_vis || vis.is_empty() {
+        (out_w as f32 * 0.5, out_h as f32 * 0.5)
+    } else {
+        let lx0 = (vis.left - vb_left) * scale - src_left_px as f32;
+        let ly0 = (vis.top - vb_top) * scale - src_top_px as f32;
+        let lx1 = (vis.right - vb_left) * scale - src_left_px as f32;
+        let ly1 = (vis.bottom - vb_top) * scale - src_top_px as f32;
+        ((lx0 + lx1) * 0.5, (ly0 + ly1) * 0.5)
+    };
+
+    let mut ox = (cx - win_w as f32 * 0.5).round() as i32;
+    let mut oy = (cy - win_h as f32 * 0.5).round() as i32;
+    ox = ox.clamp(0, out_w - win_w);
+    oy = oy.clamp(0, out_h - win_h);
+    (ox, oy, win_w, win_h)
 }
 
 pub fn get_cache_size(viewbox: Viewbox, scale: f32, interest: i32) -> skia::ISize {
@@ -1702,10 +1744,6 @@ impl RenderState {
                 continue;
             }
             let src_irect = skia::IRect::new(left, top, right, bottom);
-            let in_backbuffer = src_irect.left >= 0
-                && src_irect.top >= 0
-                && src_irect.right <= bb_w
-                && src_irect.bottom <= bb_h;
 
             let src_doc_bounds = Rect::new(
                 src_irect.left as f32 / scale + vb_left,
@@ -1714,28 +1752,60 @@ impl RenderState {
                 src_irect.bottom as f32 / scale + vb_top,
             );
 
+            let full_w = src_irect.width();
+            let full_h = src_irect.height();
+            let (win_ox, win_oy, win_w, win_h) = drag_crop_snapshot_window_px(
+                full_w,
+                full_h,
+                viewport,
+                vb_left,
+                vb_top,
+                scale,
+                src_irect.left,
+                src_irect.top,
+                src_doc_bounds,
+            );
+            let window_irect = skia::IRect::new(
+                src_irect.left + win_ox,
+                src_irect.top + win_oy,
+                src_irect.left + win_ox + win_w,
+                src_irect.top + win_oy + win_h,
+            );
+
+            let src_doc_window = Rect::new(
+                window_irect.left as f32 / scale + vb_left,
+                window_irect.top as f32 / scale + vb_top,
+                window_irect.right as f32 / scale + vb_left,
+                window_irect.bottom as f32 / scale + vb_top,
+            );
+
+            let in_backbuffer = window_irect.left >= 0
+                && window_irect.top >= 0
+                && window_irect.right <= bb_w
+                && window_irect.bottom <= bb_h;
+
             let backbuffer_snap = if in_backbuffer {
                 self.surfaces
-                    .snapshot_rect(SurfaceId::Backbuffer, src_irect)
+                    .snapshot_rect(SurfaceId::Backbuffer, window_irect)
             } else {
                 None
             };
 
-            let blit_w_px = src_irect.width();
-            let blit_h_px = src_irect.height();
+            let blit_w_px = win_w;
+            let blit_h_px = win_h;
 
             let image = if let Some(img) = backbuffer_snap {
                 img
             } else {
                 if !self
                     .surfaces
-                    .tiles_or_atlas_cover_doc_rect(src_doc_bounds, scale)
+                    .tiles_or_atlas_cover_doc_rect(src_doc_window, scale)
                 {
                     continue;
                 }
                 let Some(img) = self.surfaces.try_snapshot_doc_rect_from_tiles_and_atlas(
-                    src_doc_bounds,
-                    src_irect,
+                    src_doc_window,
+                    window_irect,
                     blit_w_px,
                     blit_h_px,
                     vb_left,
@@ -1750,12 +1820,12 @@ impl RenderState {
             self.backbuffer_crop_cache.insert(
                 id,
                 InteractiveDragCrop {
-                    src_doc_bounds,
+                    src_doc_bounds: src_doc_window,
                     src_selrect: selrect,
                     capture_vb_left: vb_left,
                     capture_vb_top: vb_top,
-                    capture_src_left: src_irect.left,
-                    capture_src_top: src_irect.top,
+                    capture_src_left: window_irect.left,
+                    capture_src_top: window_irect.top,
                     image,
                     blit_w_px,
                     blit_h_px,
