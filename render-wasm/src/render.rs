@@ -418,17 +418,6 @@ pub fn get_cache_size(viewbox: Viewbox, scale: f32, interest: i32) -> skia::ISiz
         .into()
 }
 
-/// Document-space axis-aligned bounds covering every tile in the viewbox interest ring.
-fn interest_area_doc_rect(interest: &TileRect, scale: f32) -> skia::Rect {
-    let ts = tiles::get_tile_size(scale);
-    skia::Rect::from_ltrb(
-        interest.x1() as f32 * ts,
-        interest.y1() as f32 * ts,
-        (interest.x2() as f32 + 1.0) * ts,
-        (interest.y2() as f32 + 1.0) * ts,
-    )
-}
-
 impl RenderState {
     /// Decide whether a top-level node can be served from `backbuffer_crop_cache` during an
     /// interactive transform (drag/resize/rotate).
