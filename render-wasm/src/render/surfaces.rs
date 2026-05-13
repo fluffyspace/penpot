@@ -987,39 +987,6 @@ impl Surfaces {
         self.tiles.has(tile)
     }
 
-    /// Returns true when every tile that intersects `doc_rect` has a cached tile texture.
-    #[allow(dead_code)]
-    pub fn cached_tiles_cover_doc_rect(&self, doc_rect: skia::Rect, scale: f32) -> bool {
-        if doc_rect.is_empty() {
-            return false;
-        }
-        let tile_size = tiles::get_tile_size(scale);
-        let tr = tiles::get_tiles_for_rect(doc_rect, tile_size);
-        for ty in tr.y1()..=tr.y2() {
-            for tx in tr.x1()..=tr.x2() {
-                if !self.has_cached_tile_surface(Tile(tx, ty)) {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    /*
-    /// Whether the persistent atlas allocates pixels for the full `doc_rect` (document space).
-    pub fn atlas_covers_doc_rect(&self, doc_rect: skia::Rect) -> bool {
-        if doc_rect.is_empty() || !self.has_atlas() {
-            return false;
-        }
-        let s = self.atlas_scale.max(0.01);
-        let al = self.atlas_origin.x;
-        let at = self.atlas_origin.y;
-        let ar = al + self.atlas_size.width as f32 / s;
-        let ab = at + self.atlas_size.height as f32 / s;
-        doc_rect.left >= al && doc_rect.top >= at && doc_rect.right <= ar && doc_rect.bottom <= ab
-    }
-    */
-
     /// Every tile intersecting `doc_rect` must have either a cached tile texture or atlas
     /// coverage for the intersection rect (used before building a hybrid drag-crop snapshot).
     pub fn tiles_or_atlas_cover_doc_rect(&self, doc_rect: skia::Rect, scale: f32) -> bool {
@@ -1039,10 +1006,6 @@ impl Surfaces {
                 if self.has_cached_tile_surface(tile) {
                     continue;
                 }
-                // if !self.atlas_covers_doc_rect(clip_doc) {
-                //     println!("xxx");
-                //     return false;
-                // }
             }
         }
         true
@@ -1064,16 +1027,13 @@ impl Surfaces {
         vb_top: f32,
         scale: f32,
     ) -> Option<skia::Image> {
-        println!("try_snapshot_doc_rect_from_tiles_and_atlas");
         const MAX_DIM: i32 = 8192;
         if out_w <= 0 || out_h <= 0 || src_doc_bounds.is_empty() {
-            println!("empty");
             return None;
         }
 
         let max_side = out_w.max(out_h);
         let (surf_w, surf_h, dst_scale) = if max_side > MAX_DIM {
-            println!("max dim downscale: {} -> {}", max_side, MAX_DIM);
             let d = MAX_DIM as f32 / max_side as f32;
             let sw = ((out_w as f32) * d).round() as i32;
             let sh = (((out_h as f32) / (out_w as f32).max(1e-6)) * sw as f32).round() as i32;
@@ -1152,16 +1112,11 @@ impl Surfaces {
                     );
                 } else {
                     let atlas = atlas_image.as_ref()?;
-                    // if !self.atlas_covers_doc_rect(clip_doc) {
-                    //     println!("no atlas covers doc rect");
-                    //     return None;
-                    // }
                     let sx = (clip_doc.left - self.atlas_origin.x) * a_scale;
                     let sy = (clip_doc.top - self.atlas_origin.y) * a_scale;
                     let sw = clip_doc.width() * a_scale;
                     let sh = clip_doc.height() * a_scale;
                     if sw <= 0.0 || sh <= 0.0 {
-                        println!("sw or sh <= 0.0");
                         return None;
                     }
                     let src = skia::Rect::from_xywh(sx, sy, sw, sh);

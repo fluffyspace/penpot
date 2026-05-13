@@ -1654,13 +1654,10 @@ impl RenderState {
 
         let viewport = self.viewbox.area;
         let scale = self.get_scale();
-        let interest_doc = interest_area_doc_rect(&self.tile_viewbox.interest_rect, scale);
 
-        // Collect candidate shapes that are "recortable" and intersect the tile-viewbox
-        // interest ring (pre-render margin), not only the visible viewport.
         // This is intentionally conservative; we only cache shapes that do not overlap with
         // ANY other candidate to guarantee the pixels under their bounds belong exclusively
-        // to that shape in the snapshot source (backbuffer or tile atlas).
+        // to that shape in Backbuffer.
         let mut candidates: Vec<(Uuid, Rect, Rect)> = Vec::new(); // (id, doc_bounds, selrect)
 
         let root_ids: Vec<Uuid> = match tree.get(&Uuid::nil()) {
@@ -1677,12 +1674,12 @@ impl RenderState {
             }
 
             let doc_bounds = self.get_cached_extrect(shape, tree, 1.0);
-            if !doc_bounds.intersects(interest_doc) {
+            if !doc_bounds.intersects(viewport) {
                 continue;
             }
 
             let selrect = shape.selrect();
-            if !selrect.intersects(interest_doc) {
+            if !selrect.intersects(viewport) {
                 continue;
             }
 
