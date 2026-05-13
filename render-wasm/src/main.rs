@@ -356,7 +356,7 @@ pub extern "C" fn set_modifiers_end() -> Result<()> {
     let render_state = get_render_state();
     render_state.options.set_fast_mode(false);
     render_state.options.set_interactive_transform(false);
-    render_state.cancel_animation_frame();
+    // render_state.cancel_animation_frame();
     performance::end_measure!("set_modifiers_end");
     Ok(())
 }

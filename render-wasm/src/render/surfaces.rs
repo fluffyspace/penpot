@@ -3,7 +3,7 @@ use crate::shapes::Shape;
 use crate::view::Viewbox;
 use crate::{get_gpu_state, performance};
 
-use skia_safe::{self as skia, IRect, Paint, RRect};
+use skia_safe::{self as skia, IRect, Paint, RRect, Rect};
 
 use super::{gpu_state::GpuState, tiles::Tile, tiles::TileViewbox, tiles::TILE_SIZE};
 
@@ -577,6 +577,12 @@ impl Surfaces {
         self.dirty_surfaces = 0;
     }
 
+    pub fn flush(&mut self, id: SurfaceId) {
+        let gpu_state = get_gpu_state();
+        let surface = self.get_mut(id);
+        gpu_state.context.flush_surface(surface);
+    }
+
     pub fn flush_and_submit(&mut self, id: SurfaceId) {
         let gpu_state = get_gpu_state();
         let surface = self.get_mut(id);
@@ -1036,20 +1042,52 @@ impl Surfaces {
         let _ = self.clear_tile_in_atlas(gpu_state, tile);
     }
 
+    pub fn pink_flamingos(&mut self, rect: skia::Rect) {
+        let mut paint= skia::Paint::default();
+        paint.set_color(skia::Color::MAGENTA);
+
+        let b = 2.0;
+        self.backbuffer
+            .canvas()
+            .draw_rect(Rect::from_xywh(rect.left(), rect.top(), rect.width(), b), &paint);
+        self.backbuffer
+            .canvas()
+            .draw_rect(Rect::from_xywh(rect.right(), rect.bottom() - b, rect.width(), b), &paint);
+        self.backbuffer
+            .canvas()
+            .draw_rect(Rect::from_xywh(rect.left(), rect.top(), b, rect.height()), &paint);
+        self.backbuffer
+            .canvas()
+            .draw_rect(Rect::from_xywh(rect.right() - b, rect.top(), b, rect.height()), &paint);
+        // self.backbuffer
+        //     .canvas()
+        //     .draw_str(format!("{}:{}", tile.0, tile.1), rect.tl(), &skia::Font::default(), &paint);
+    }
+
     pub fn draw_cached_tile_surface(&mut self, tile: Tile, rect: skia::Rect, color: skia::Color) {
         if let Some(image) = self.tiles.get(tile) {
             let mut paint = skia::Paint::default();
             paint.set_color(color);
 
-            self.backbuffer.canvas().draw_rect(rect, &paint);
+            self.backbuffer
+                .canvas()
+                .draw_rect(rect, &paint);
 
             self.backbuffer
                 .canvas()
                 .draw_image_rect(&image, None, rect, &skia::Paint::default());
+
+            self.pink_flamingos(rect);
+        } else {
+            let mut paint = skia::Paint::default();
+            paint.set_color(skia::Color::RED);
+            self.backbuffer
+                .canvas()
+                .draw_rect(rect, &paint);
         }
     }
 
-    /// Draws a cached tile texture to the Cache surface at the given
+    /// Draws a cached tile texture to the Cache self.backbuffer at the given
     /// cache-aligned rect.  This keeps the Cache surface in sync with
     /// Target so that `render_from_cache` (used during pan) has the
     /// full scene including tiles served from the texture cache.
@@ -1119,6 +1157,8 @@ impl Surfaces {
                 None,
             );
         }
+
+        self.pink_flamingos(*tile_rect);
     }
 
     /// Full cache reset: clears both the tile texture cache and the cache canvas.

@@ -34,7 +34,7 @@ pub struct RenderOptions {
 impl Default for RenderOptions {
     fn default() -> Self {
         Self {
-            flags: 0,
+            flags: DEBUG_VISIBLE,
             dpr: 1.0,
             fast_mode: false,
             interactive_transform: false,

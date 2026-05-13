@@ -804,6 +804,10 @@ impl RenderState {
         Ok(())
     }
 
+    pub fn flush(&mut self) {
+        self.surfaces.flush(SurfaceId::Backbuffer);
+    }
+
     pub fn flush_and_submit(&mut self) {
         self.surfaces.copy_backbuffer_to_target();
         self.surfaces.flush_and_submit(SurfaceId::Target);
@@ -884,10 +888,12 @@ impl RenderState {
         // In fast mode the viewport is moving (pan/zoom) so Cache surface
         // positions would be wrong — only save to the tile HashMap.
         let tile_rect = self.get_current_aligned_tile_bounds()?;
+
         let current_tile = *self
             .current_tile
             .as_ref()
             .ok_or(Error::CriticalError("Current tile not found".to_string()))?;
+
         self.surfaces.cache_current_tile_texture(
             &self.tile_viewbox,
             &current_tile,
@@ -897,7 +903,11 @@ impl RenderState {
         );
 
         self.surfaces
-            .draw_cached_tile_surface(current_tile, rect, self.background_color);
+            .draw_cached_tile_surface(
+                current_tile,
+                rect,
+                self.background_color
+            );
         Ok(())
     }
 
@@ -2025,6 +2035,8 @@ impl RenderState {
         println!("render_in_progress = true");
         self.render_in_progress = true;
 
+        // NOTA: ¿Por qué se hace un "apply_drawing_to_render_canvas" justo
+        //        antes de comenzar el renderizado?
         self.apply_drawing_to_render_canvas(None, SurfaceId::Current);
 
         if sync_render {
@@ -2086,39 +2098,38 @@ impl RenderState {
         timestamp: i32,
     ) -> Result<()> {
         performance::begin_measure!("process_animation_frame");
+        self.render_shape_tree_partial(base_object, tree, timestamp, true)?;
+
+        // In a pure viewport interaction (pan/zoom), render_from_cache
+        // owns the Target surface — skip flush so we don't present
+        // stale tile positions.  The rAF still populates the Cache
+        // surface and tile HashMap so render_from_cache progressively
+        // shows more complete content.
+        //
+        // During interactive shape transforms (drag/resize/rotate) we
+        // still need to flush every rAF so the user sees the updated
+        // shape position — render_from_cache is not in the loop here.
+        // if !self.options.is_viewport_interaction() {
+        //    self.flush_and_submit();
+        // }
+
         if self.render_in_progress {
-            self.render_shape_tree_partial(base_object, tree, timestamp, true)?;
-
-            // In a pure viewport interaction (pan/zoom), render_from_cache
-            // owns the Target surface — skip flush so we don't present
-            // stale tile positions.  The rAF still populates the Cache
-            // surface and tile HashMap so render_from_cache progressively
-            // shows more complete content.
-            //
-            // During interactive shape transforms (drag/resize/rotate) we
-            // still need to flush every rAF so the user sees the updated
-            // shape position — render_from_cache is not in the loop here.
-            // if !self.options.is_viewport_interaction() {
-            //    self.flush_and_submit();
+            // self.flush();
+            println!("request_animation_frame");
+            self.cancel_animation_frame();
+            self.render_request_id = Some(wapi::request_animation_frame!());
+        } else {
+            // A full-quality frame is now complete. Refresh Backbuffer and regenerate
+            // the per-shape crop cache so interactive drags can reuse pixels.
+            // if !self.options.is_fast_mode() && !self.options.is_interactive_transform() {
+            //     self.surfaces.copy_backbuffer_to_target();
+            //     self.rebuild_backbuffer_crop_cache(tree);
             // }
-
-            if self.render_in_progress {
-                // self.flush();
-                println!("request_animation_frame");
-                self.cancel_animation_frame();
-                self.render_request_id = Some(wapi::request_animation_frame!());
-            } else {
-                // A full-quality frame is now complete. Refresh Backbuffer and regenerate
-                // the per-shape crop cache so interactive drags can reuse pixels.
-                if !self.options.is_fast_mode() && !self.options.is_interactive_transform() {
-                    self.surfaces.copy_backbuffer_to_target();
-                    self.rebuild_backbuffer_crop_cache(tree);
-                }
-                self.flush_and_submit();
-                wapi::notify_tiles_render_complete!();
-                performance::end_measure!("render");
-            }
+            self.flush_and_submit();
+            wapi::notify_tiles_render_complete!();
+            performance::end_measure!("render");
         }
+
         performance::end_measure!("process_animation_frame");
         Ok(())
     }
@@ -3315,7 +3326,11 @@ impl RenderState {
                             // During drag, avoid snapshot-based caching. Draw Current directly
                             // into Target (and Cache) to reduce stalls.
                             self.surfaces
-                                .draw_current_tile_direct(&tile_rect, self.background_color, surfaces::DrawOnCache::Yes);
+                                .draw_current_tile_direct(
+                                    &tile_rect,
+                                    self.background_color,
+                                    surfaces::DrawOnCache::Yes
+                                );
                         } else {
                             self.apply_render_to_final_canvas(tile_rect)?;
                         }
